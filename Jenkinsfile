@@ -1,51 +1,68 @@
 pipeline {
     agent any
 
+    options {
+        disableConcurrentBuilds()
+    }
+
     environment {
-        APP_NAME = 'web-app-nti'
+        APP_NAME = 'jenkins-hello-nodejs'
+        HOST_PORT = '8087'
+        CONTAINER_PORT = '3000'
     }
 
     stages {
+        stage('Build') {
+            steps {
+                sh 'docker build --tag "$APP_NAME" .'
+            }
+        }
 
-        stage('Build Docker Image') {
+        stage('Deploy') {
             steps {
                 sh '''
-                    docker build -t ${APP_NAME}:${BUILD_NUMBER} .
+                    docker rm -f "$APP_NAME" >/dev/null 2>&1 || true
+                    docker run --detach --name "$APP_NAME" --publish "$HOST_PORT:$CONTAINER_PORT" "$APP_NAME"
                 '''
             }
         }
 
-        stage('Push Docker Image') {
+        stage('Test') {
             steps {
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: 'docker',
-                        usernameVariable: 'DOCKER_USERNAME',
-                        passwordVariable: 'DOCKER_PASSWORD'
-                    )
-                ]) {
+                sh '''
+                    response=$(curl -fsS --retry 5 --retry-all-errors --retry-delay 1 --max-time 5 "http://host.docker.internal:$HOST_PORT/")
+                    printf '%s\\n' "$response" | grep -F 'Hello from Node.js!'
+                '''
+            }
+        }
+
+        stage('Publish to Docker Hub') {
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'docker-hub',
+                    usernameVariable: 'DOCKER_HUB_USERNAME',
+                    passwordVariable: 'DOCKER_HUB_TOKEN'
+                )]) {
                     sh '''
-                        echo "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
+                        set +x
+                        image="docker.io/$DOCKER_HUB_USERNAME/$APP_NAME:$BUILD_NUMBER"
+                        docker tag "$APP_NAME" "$image"
 
-                        docker tag ${APP_NAME}:${BUILD_NUMBER} ${DOCKER_USERNAME}/${APP_NAME}:${BUILD_NUMBER}
-
-                        docker push ${DOCKER_USERNAME}/${APP_NAME}:${BUILD_NUMBER}
-
+                        docker_hub_config=$(mktemp -d)
+                        trap 'rm -rf -- "$docker_hub_config"' EXIT
+                        trap 'exit 1' HUP INT TERM
+                        printf '%s' "$DOCKER_HUB_TOKEN" |
+                            docker --config "$docker_hub_config" login --username "$DOCKER_HUB_USERNAME" --password-stdin
+                        docker --config "$docker_hub_config" push "$image"
                     '''
                 }
             }
         }
+    }
 
-        stage('Run Docker Container') {
-            steps {
-                sh '''
-                    docker rm -f ${APP_NAME} || true
-
-                    docker run --name ${APP_NAME} -p 5000:5000 -d ${APP_NAME}:${BUILD_NUMBER}
-
-                    docker ps
-                '''
-            }
+    post {
+        success {
+            echo "Open http://localhost:${env.HOST_PORT}/ on the Docker host"
         }
     }
 }
