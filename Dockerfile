@@ -2,7 +2,7 @@ FROM python:3.12
 
 WORKDIR /MYAPP
 
-COPY ..
+COPY . .
 
 EXPOSE 5000
 
